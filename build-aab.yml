@@ -1,0 +1,56 @@
+name: Build Android App Bundle
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git zip unzip openjdk-17-jdk \
+            python3-pip python3-venv build-essential \
+            libffi-dev libssl-dev zlib1g-dev libncurses5-dev \
+            libncursesw5-dev libtinfo5 cmake libtool automake autoconf \
+            pkg-config
+
+      - name: Install Buildozer
+        run: |
+          python3 -m pip install --user --upgrade pip setuptools
+          python3 -m pip install --user buildozer==1.5.0 cython==0.29.36
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build release AAB
+        run: buildozer -v android release
+
+      # If signing secrets are configured, sign the generated bundle for Play Console.
+      - name: Sign AAB (optional; requires repository secrets)
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEY_ALIAS != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_PASSWORD != '' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/upload-key.jks"
+          AAB="$(find bin -maxdepth 1 -type f -name '*.aab' | head -n 1)"
+          test -n "$AAB"
+          jarsigner -keystore "$RUNNER_TEMP/upload-key.jks" \
+            -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+            "$AAB" "$KEY_ALIAS"
+          jarsigner -verify "$AAB"
+
+      - name: Upload AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NeonPulse-Study-OS-AAB
+          path: bin/*.aab
+          if-no-files-found: error
+          retention-days: 14
